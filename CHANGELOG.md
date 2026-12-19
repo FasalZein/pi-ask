@@ -1,5 +1,21 @@
 # Changelog
 
+# Unreleased
+
+### Features
+
+* The `ask_user` row in the transcript reads `▸ Ask <title> · N questions`, then one row per question with `●`/`○`, the label and the answer in one shared column. Long labels stack the answer under the label, and long text wraps instead of being cut. Unanswered questions read `waiting` while the form is open and `no answer` after. Cancel, abort, non-interactive and invalid asks show one status row; elaborate results show `More detail requested` with one row per item.
+* The row sits in a tinted box like pi's other tool rows in every state: pending while the call streams or its form is open, then the result's background. Finished calls in pi's HTML export and unresolved calls after a restart show no pending background.
+* In the TUI the row lists every question as `waiting` as soon as the form opens. A recovered ask's row shows only its header while its form is open; its answers return as a user message.
+* The `ask saved` marker is hidden; the entry, its `/tree` label, `/ask:replay` and restart recovery are unchanged. A closed recovered ask, answered or dismissed, shows `Closed`.
+* Preview questions keep the option list in view. Beside the options, only the preview scrolls, and moving to another option shows its preview from the top. Under a stacked preview, the focused option's label stays on the top row while its preview scrolls; a label that would take more than a third of the scroll region does not stick, so nothing is cut.
+* In pi fullscreen mode, a tap or click on an option focuses it without choosing it (Enter or Space still chooses), a tap on a tab opens it, and a tap on the tab row's `←` or `→` opens the previous or next tab. A tap on a review action focuses it without running it. With an answer or note editor open, a tap on another option or tab leaves the editor and keeps the typed text.
+* pi-ask no longer sets the `question N of M` footer status while an ask is open. On a phone it took a row of its own, and the form's tab row and its minimized bar already show which question waits.
+
+### Bug Fixes
+
+* After a question-type change, Esc or Ctrl+C on a form with answers shows the unsaved-answers warning before it discards the ask. Before, the type-change notice counted as that warning, so the first press threw the answers away.
+
 # 1.2.0 (2026-10-31)
 
 Each model request includes about 250 more tokens of `ask_user` tool text.

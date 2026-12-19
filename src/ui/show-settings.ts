@@ -3,14 +3,18 @@ import { getAskConfigPath, getAskConfigStore } from "../config/store.ts";
 import { AskSettingsList } from "./settings-list.ts";
 
 export async function showAskSettings(
-	ctx: Pick<ExtensionContext, "mode" | "ui">
+	ctx: Pick<ExtensionContext, "mode" | "ui">,
+	onMinimize?: () => void
 ): Promise<void> {
 	if (ctx.mode !== "tui") {
 		ctx.ui.notify("/ask-settings requires interactive TUI mode.", "error");
+
 		return;
 	}
+
 	const store = getAskConfigStore();
 	const { config, notice } = await store.ensureLoaded();
+
 	return ctx.ui.custom<void>(
 		(tui, theme, _keybindings, done) =>
 			new AskSettingsList(theme, {
@@ -19,6 +23,7 @@ export async function showAskSettings(
 				onClose: () => {
 					done();
 				},
+				onMinimize,
 				onSave: async (nextConfig) => store.save(nextConfig),
 				savedConfig: config,
 				tui,

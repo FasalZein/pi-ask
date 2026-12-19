@@ -4,16 +4,25 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { UI_DIMENSIONS, UI_TEXT } from "../constants/ui.ts";
+import { WIDE_GRAPHEME_CELLS } from "../state/form-layout.ts";
 import { getAnswer } from "../state/selectors.ts";
 import {
+	fitIndent,
+	getEditorRenderWidth,
+	getPreviewRightWidth,
 	measurePreviewLeftWidth,
 	mergeColumns,
 	pushSavedNote,
 	pushWrappedText,
 	renderEditorBlock,
 	renderPreviewPaneContent,
+	renderStackedPreviewContent,
 } from "./render-helpers.ts";
-import type { QuestionRenderContext, Theme } from "./render-types.ts";
+import type {
+	QuestionRenderContext,
+	SideBySideBlock,
+	Theme,
+} from "./render-types.ts";
 import {
 	buildQuestionScreenModel,
 	type OptionDetailModel,
@@ -28,14 +37,18 @@ export function renderQuestionScreen(context: QuestionRenderContext) {
 	const model = buildQuestionScreenModel(context);
 
 	pushWrappedText(lines, question.prompt, width, theme, "text", " ", " ");
+
 	if (question.type === "multi") {
 		const answer = getAnswer(context.state, question.id);
+
 		const selectedCount =
 			(answer?.selected.length ?? 0) +
 			(answer?.customSelected && answer.customText?.trim() ? 1 : 0);
+
 		const optionCount = context.options.filter(
 			(option) => !option.isCustomOption
 		).length;
+
 		pushWrappedText(
 			lines,
 			`Pick any · ${selectedCount} of ${optionCount} selected`,
@@ -46,10 +59,12 @@ export function renderQuestionScreen(context: QuestionRenderContext) {
 			" "
 		);
 	}
+
 	renderQuestionNote(lines, model.questionNote, context);
 
 	if (model.mode === "preview") {
 		renderPreviewQuestion(context, model);
+
 		return;
 	}
 
@@ -66,9 +81,11 @@ function renderQuestionNote(
 	context: QuestionRenderContext
 ) {
 	lines.push("");
+
 	if (!questionNote) {
 		return;
 	}
+
 	if (questionNote.kind === "editor") {
 		renderEditorWithIndent({
 			lines,
@@ -79,8 +96,10 @@ function renderQuestionNote(
 			placeholder: questionNote.placeholder,
 		});
 		lines.push("");
+
 		return;
 	}
+
 	pushSavedNote({
 		lines,
 		note: questionNote.text,
@@ -98,6 +117,7 @@ function renderStandardOption(
 ) {
 	if (row.isCustom && row.detail?.kind === "editor") {
 		renderInteractiveCustomOption(lines, row, context);
+
 		return;
 	}
 
@@ -131,50 +151,54 @@ function renderPreviewQuestion(
 	}
 
 	const { lines, width, theme } = context;
+	// Safety guard only: both layouts wrap every row to the width.
 	const add = (text = "") => lines.push(truncateToWidth(text, width));
 	const introRows = lines.length;
+
 	const onOptionRow =
 		context.onOptionRow &&
-		((index: number, start: number, end: number) =>
-			context.onOptionRow?.(index, introRows + start, introRows + end));
+		((index: number, start: number, end: number, labelEnd?: number) =>
+			context.onOptionRow?.(
+				index,
+				introRows + start,
+				introRows + end,
+				labelEnd === undefined ? undefined : introRows + labelEnd
+			));
 
 	if (model.previewLayout === "custom") {
 		renderPreviewOptionList(model.rows, theme, width, onOptionRow).forEach(add);
 	} else if (model.previewLayout === "wide") {
-		renderWidePreviewLayout(
+		const start = lines.length;
+
+		const block = renderWidePreviewLayout(
 			add,
 			model.rows,
 			theme,
 			width,
 			model.selectedOption,
-			onOptionRow,
-			context.previewScrollTop,
-			context.previewScrollHint,
-			context.previewMaxRows,
-			context.onPreviewBox &&
-				((rows, x, start) =>
-					context.onPreviewBox?.(rows, x, introRows + start)),
-			context.onPreviewScrollTop
+			onOptionRow
 		);
+
+		context.onPreviewBlock?.({ layout: "wide", start, ...block });
 	} else {
+		context.onPreviewBlock?.({ layout: "stacked" });
 		renderStackedPreviewLayout(
 			add,
 			model.rows,
-			theme,
-			width,
+			context,
 			model.selectedOption,
-			onOptionRow,
-			context.previewScrollTop,
-			context.previewScrollHint,
-			context.previewMaxRows,
-			context.onPreviewBox &&
-				((rows, x, start) =>
-					context.onPreviewBox?.(rows, x, introRows + start)),
-			context.onPreviewScrollTop
+			onOptionRow
 		);
 	}
 
 	renderOptionDetail(lines, model.selectedOptionDetail, context);
+
+	if (
+		model.previewLayout !== "custom" ||
+		model.selectedOptionDetail?.kind === "editor"
+	) {
+		context.onPreviewEnd?.(lines.length);
+	}
 }
 
 function renderWidePreviewLayout(
@@ -183,71 +207,77 @@ function renderWidePreviewLayout(
 	theme: Theme,
 	width: number,
 	selectedOption: ReturnType<typeof buildQuestionScreenModel>["selectedOption"],
-	onOptionRow?: QuestionRenderContext["onOptionRow"],
-	previewScrollTop = 0,
-	previewScrollHint?: string,
-	previewMaxRows?: number,
-	onPreviewBox?: QuestionRenderContext["onPreviewBox"],
-	onPreviewScrollTop?: QuestionRenderContext["onPreviewScrollTop"]
-) {
+	onOptionRow?: QuestionRenderContext["onOptionRow"]
+): Omit<SideBySideBlock, "start"> {
 	const leftWidth = measurePreviewLeftWidth(rows, width);
-	const rightWidth = Math.max(
-		UI_DIMENSIONS.previewMinRightWidth,
-		width - leftWidth - 2 - UI_DIMENSIONS.contentRightMargin
-	);
+	const rightWidth = getPreviewRightWidth(leftWidth, width);
+	const optionStarts: number[] = [];
+	const focused = { start: 0, end: 0 };
+
 	// The box heading shows the focused description, so the list shows labels only.
 	const leftPane = renderPreviewOptionList(
 		rows,
 		theme,
 		leftWidth,
-		onOptionRow,
+		(index, start, end, labelEnd = end) => {
+			optionStarts.push(start);
+
+			// The column window must hold the label's rows only, not its `(recommended)` row.
+			if (rows.find((row) => row.index === index)?.selected) {
+				Object.assign(focused, { start, end: labelEnd });
+			}
+
+			// A tap acts on every row of the option.
+			onOptionRow?.(index, start, end);
+		},
 		false
 	);
-	const rightPane = renderPreviewPaneContent(
-		selectedOption,
-		theme,
-		rightWidth,
-		previewScrollTop,
-		previewScrollHint,
-		previewMaxRows,
-		onPreviewScrollTop
-	);
-	onPreviewBox?.(rightPane.length, leftWidth + 2, 0);
+
+	const rightPane = renderPreviewPaneContent(selectedOption, theme, rightWidth);
+
 	for (const line of mergeColumns(leftPane, rightPane, leftWidth, width)) {
 		add(line);
 	}
+
+	return {
+		focused,
+		left: leftPane,
+		leftWidth,
+		optionStarts,
+		right: rightPane,
+		width,
+	};
 }
 
 function renderStackedPreviewLayout(
 	add: (text?: string) => void,
 	rows: OptionRowModel[],
-	theme: Theme,
-	width: number,
+	context: QuestionRenderContext,
 	selectedOption: ReturnType<typeof buildQuestionScreenModel>["selectedOption"],
-	onOptionRow?: QuestionRenderContext["onOptionRow"],
-	previewScrollTop = 0,
-	previewScrollHint?: string,
-	previewMaxRows?: number,
-	onPreviewBox?: QuestionRenderContext["onPreviewBox"],
-	onPreviewScrollTop?: QuestionRenderContext["onPreviewScrollTop"]
+	onOptionRow?: QuestionRenderContext["onOptionRow"]
 ) {
+	const { theme, width } = context;
 	const leftPane = renderPreviewOptionList(rows, theme, width, onOptionRow);
 	leftPane.forEach(add);
 	add("");
-	const linesBeforeBox = leftPane.length + 1;
-	// Start at column 1, like the option rows.
-	const previewBox = renderPreviewPaneContent(
+	// No border when stacked: the content starts at column 1, like the option rows.
+	// Narrow rows give the margins back to the preview text.
+	const margin = width - 1 >= WIDE_GRAPHEME_CELLS ? " " : "";
+	const rightMargin = width > 8 ? UI_DIMENSIONS.contentRightMargin : 0;
+
+	const preview = renderStackedPreviewContent(
 		selectedOption,
 		theme,
-		width - 1 - UI_DIMENSIONS.contentRightMargin,
-		previewScrollTop,
-		previewScrollHint,
-		previewMaxRows,
-		onPreviewScrollTop
+		width - margin.length - rightMargin,
+		context.previewPanOffset ?? 0
 	);
-	onPreviewBox?.(previewBox.length, 1, linesBeforeBox);
-	for (const line of previewBox) {
-		add(` ${line}`);
+
+	for (const line of preview.lines) {
+		add(line ? `${margin}${line}` : "");
+	}
+
+	if (preview.pan) {
+		context.onPreviewPan?.(preview.pan);
 	}
 }
 
@@ -259,6 +289,7 @@ function renderPreviewOptionList(
 	showDescriptions = true
 ): string[] {
 	const lines: string[] = [];
+
 	for (const row of rows) {
 		const start = lines.length;
 		pushWrappedText(
@@ -270,6 +301,7 @@ function renderPreviewOptionList(
 			row.pointer,
 			" ".repeat(visibleWidth(row.pointer))
 		);
+		const labelEnd = lines.length;
 		renderOptionSubtitle(
 			lines,
 			showDescriptions ? row.description : undefined,
@@ -277,8 +309,9 @@ function renderPreviewOptionList(
 			width,
 			theme
 		);
-		onOptionRow?.(row.index, start, lines.length);
+		onOptionRow?.(row.index, start, lines.length, labelEnd);
 	}
+
 	return lines;
 }
 
@@ -291,10 +324,16 @@ function renderOptionDetail(
 	if (!detail) {
 		return;
 	}
-	const indent = options.indent ?? OPTION_SUBTITLE_INDENT;
+
+	const indent = fitIndent(
+		options.indent ?? OPTION_SUBTITLE_INDENT,
+		context.width
+	);
+
 	if (detail.withGap && !options.suppressLeadingGap) {
 		lines.push("");
 	}
+
 	if (detail.kind === "editor") {
 		renderEditorWithIndent({
 			lines,
@@ -304,8 +343,10 @@ function renderOptionDetail(
 			indent,
 			placeholder: detail.placeholder,
 		});
+
 		return;
 	}
+
 	if (detail.kind === "saved-note") {
 		pushSavedNote({
 			lines,
@@ -314,8 +355,10 @@ function renderOptionDetail(
 			theme: context.theme,
 			indent,
 		});
+
 		return;
 	}
+
 	pushWrappedText(
 		lines,
 		detail.text,
@@ -336,20 +379,22 @@ function renderEditorWithIndent(args: {
 	placeholder: string;
 }) {
 	const { lines, editor, width, theme, indent, placeholder } = args;
-	const availableWidth =
-		width - visibleWidth(indent) - UI_DIMENSIONS.contentRightMargin;
+	const fitted = fitIndent(indent, width);
+	const room = width - visibleWidth(fitted);
+
+	// Narrow rows give the right margin back to the text.
+	const availableWidth = Math.max(
+		1,
+		room - (room > 8 ? UI_DIMENSIONS.contentRightMargin : 0)
+	);
+
 	renderEditorBlock({
 		lines,
 		// Wrap at the text width inside the background bar, or lines get "...".
-		editorLines: editor.render(
-			Math.max(
-				UI_DIMENSIONS.editorMinWidth,
-				availableWidth - UI_DIMENSIONS.editorBarPadding
-			)
-		),
+		editorLines: editor.render(getEditorRenderWidth(availableWidth)),
 		width,
 		theme,
-		indent,
+		indent: fitted,
 		availableWidth,
 		placeholder,
 		isEmpty: editor.getText().length === 0,
@@ -401,16 +446,21 @@ function renderOptionSubtitle(
 				OPTION_SUBTITLE_INDENT
 			);
 		}
+
 		return;
 	}
 
 	const text =
 		theme.fg("warning", UI_TEXT.recommendedMarker) +
 		(description ? theme.fg("muted", ` | ${description}`) : "");
+
+	const indent = fitIndent(OPTION_SUBTITLE_INDENT, width);
+
 	for (const line of wrapTextWithAnsi(
 		text,
-		Math.max(1, width - visibleWidth(OPTION_SUBTITLE_INDENT))
+		Math.max(1, width - visibleWidth(indent))
 	)) {
-		lines.push(truncateToWidth(`${OPTION_SUBTITLE_INDENT}${line}`, width));
+		// Safety guard only: the line is wrapped to the width above.
+		lines.push(truncateToWidth(`${indent}${line}`, width));
 	}
 }

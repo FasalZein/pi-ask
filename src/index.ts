@@ -3,8 +3,10 @@ import {
 	registerAnswerCommands,
 	registerReplayShortcut,
 } from "./answer-commands.ts";
+import { registerAskRowLiveness } from "./ask-row-liveness.ts";
 import { registerAskSettingsCommand } from "./ask-settings-command.ts";
 import { registerAskTool } from "./ask-tool.ts";
+import { installBlockedStatusGateFromContext } from "./blocked-status-gate.ts";
 import { resetAskConfigStore } from "./config/store.ts";
 import {
 	hasActiveConfigMessage,
@@ -21,7 +23,9 @@ export default async function askExtension(pi: ExtensionAPI) {
 	resetAskConfigStore();
 	setSkillAutocompleteEvents(pi.events);
 	pi.on("before_agent_start", (event, ctx) => {
+		// pi 1.10 also starts runs from custom messages, which carry no prompt.
 		if (
+			"prompt" in event &&
 			matchesConfigPrompt(event.prompt) &&
 			!hasActiveConfigMessage(ctx.sessionManager)
 		) {
@@ -33,13 +37,18 @@ export default async function askExtension(pi: ExtensionAPI) {
 				},
 			};
 		}
+
 		return {};
+	});
+	pi.on("session_start", (_event, ctx) => {
+		installBlockedStatusGateFromContext(ctx);
 	});
 	const remoteAsk = createRemoteAskRuntime(pi.events);
 	const shutdown = new AbortController();
 	// Unresolved ask_user calls whose pi-ai placeholder result a request in this process
 	// already sent. Recovery records this on its dismissal marker.
 	const placeholderSentIds = new Set<string>();
+	registerAskRowLiveness(pi);
 	registerAskTool(pi, remoteAsk, shutdown.signal);
 	registerAskSettingsCommand(pi);
 	registerAnswerCommands(pi, remoteAsk);

@@ -4,6 +4,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { askTreeLabel, findAskPayloadEntryId } from "./ask-payload-store.ts";
+import { holdAskRow, releaseAskRow } from "./ask-row-liveness.ts";
 import { successfulResponse } from "./ask-tool-helpers.ts";
 import {
 	appendPendingAskDismissal,
@@ -18,6 +19,7 @@ const REOPEN_REASONS: ReadonlySet<SessionStartEvent["reason"]> = new Set([
 	"resume",
 	"fork",
 ]);
+
 const DISMISS_NOTICE =
 	"Unanswered ask_user form dismissed; use /ask:replay to reopen it.";
 
@@ -35,6 +37,7 @@ export function registerPendingAskResume(
 		}
 
 		const pendingAsk = findPendingAskToolCall(ctx);
+
 		if (!pendingAsk) {
 			return;
 		}
@@ -95,6 +98,8 @@ async function reopenPendingAsk(
 	ctx.ui.setWorkingVisible(false);
 
 	let result: Awaited<ReturnType<typeof runAskFlow>>;
+	holdAskRow(pendingAsk.toolCallId); // Live while the form is open; it gets no result.
+
 	try {
 		result = await runAskFlow(ctx, pendingAsk.params, {
 			shutdownSignal,
@@ -107,12 +112,14 @@ async function reopenPendingAsk(
 			},
 		});
 	} finally {
+		releaseAskRow(pendingAsk.toolCallId);
 		ctx.ui.setWorkingVisible(true);
 	}
 
 	if (shutdownSignal?.aborted) {
 		return;
 	}
+
 	if (payloadId) {
 		pi.setLabel(
 			payloadId,
@@ -122,13 +129,16 @@ async function reopenPendingAsk(
 			)
 		);
 	}
+
 	appendPendingAskDismissal(
 		pi,
 		pendingAsk.toolCallId,
 		placeholderSentIds.has(pendingAsk.toolCallId)
 	);
+
 	if (result.cancelled) {
 		ctx.ui.notify(DISMISS_NOTICE, "info");
+
 		return;
 	}
 
@@ -137,12 +147,13 @@ async function reopenPendingAsk(
 		pi.getCommands(),
 		ctx.isIdle() ? pi.events : undefined
 	).content[0].text;
+
 	pi.sendUserMessage(
 		text,
 		ctx.isIdle() ? undefined : { deliverAs: "followUp" }
 	);
 }
 
-function formatError(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+function formatError(cause: unknown): string {
+	return cause instanceof Error ? cause.message : String(cause);
 }

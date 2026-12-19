@@ -9,9 +9,14 @@ import {
 	isQuestionNoteOpen,
 } from "../../state/selectors.ts";
 import type { AskDisplayOption } from "../../types.ts";
+import {
+	getPreviewRightWidth,
+	measurePreviewLeftWidth,
+	previewFitsBox,
+} from "../render-helpers.ts";
 import type { QuestionRenderContext } from "../render-types.ts";
 
-export type QuestionNoteModel =
+type QuestionNoteModel =
 	| { kind: "editor"; placeholder: string }
 	| { kind: "saved"; text: string };
 
@@ -34,7 +39,7 @@ export interface OptionRowModel {
 	selected: boolean;
 }
 
-export interface QuestionScreenModel {
+interface QuestionScreenModel {
 	mode: "preview" | "standard";
 	previewLayout?: "custom" | "stacked" | "wide";
 	questionNote?: QuestionNoteModel;
@@ -49,7 +54,9 @@ export function buildQuestionScreenModel(
 	const rows = context.options.map((option, index) =>
 		buildOptionRowModel(context, option, index)
 	);
+
 	const questionNote = buildQuestionNoteModel(context);
+
 	if (context.question.type !== "preview") {
 		return {
 			mode: "standard",
@@ -59,6 +66,7 @@ export function buildQuestionScreenModel(
 	}
 
 	const selectedOption = context.options[context.state.activeOptionIndex];
+
 	return {
 		mode: "preview",
 		previewLayout: getPreviewLayout(context, selectedOption),
@@ -73,10 +81,13 @@ function buildQuestionNoteModel(
 	context: QuestionRenderContext
 ): QuestionNoteModel | undefined {
 	const { state, question } = context;
+
 	if (isQuestionNoteOpen(state, question.id)) {
 		return { kind: "editor", placeholder: UI_TEXT.editorPlaceholderNote };
 	}
+
 	const note = getQuestionNote(state, question.id);
+
 	return note ? { kind: "saved", text: note } : undefined;
 }
 
@@ -88,10 +99,13 @@ function buildOptionRowModel(
 	const { question, state } = context;
 	const answer = getAnswer(state, question.id);
 	const selected = index === state.activeOptionIndex;
+
 	const answered = option.isCustomOption
 		? !!(answer?.customSelected && answer.customText?.trim())
 		: isOptionSelected(answer, option.value);
+
 	const pointer = getOptionPointer(option, selected);
+
 	return {
 		color: getOptionColor(answered, selected),
 		description: option.description,
@@ -114,6 +128,7 @@ function getOptionPointer(option: AskDisplayOption, selected: boolean): string {
 	if (option.isFreeformOnlyOption) {
 		return "";
 	}
+
 	return selected ? UI_TEXT.cursor : UI_TEXT.cursorBlank;
 }
 
@@ -128,14 +143,18 @@ function buildOptionDetailModel(
 
 	const { state, question } = context;
 	const answer = getAnswer(state, question.id);
+
 	const inputOpen =
 		!!option.isCustomOption &&
 		selected &&
 		isInputOpenForQuestion(state, question.id);
+
 	const noteOpen =
 		!option.isCustomOption &&
 		isOptionNoteOpen(state, question.id, option.value);
+
 	const customText = option.isCustomOption ? answer?.customText : undefined;
+
 	const note = option.isCustomOption
 		? undefined
 		: getOptionNote(state, question.id, option.value);
@@ -147,6 +166,7 @@ function buildOptionDetailModel(
 			withGap: false,
 		};
 	}
+
 	if (inputOpen) {
 		return {
 			kind: "editor",
@@ -154,6 +174,7 @@ function buildOptionDetailModel(
 			withGap: !!option.isFreeformOnlyOption,
 		};
 	}
+
 	if (customText) {
 		return {
 			kind: "custom-text",
@@ -161,9 +182,11 @@ function buildOptionDetailModel(
 			withGap: !!option.isFreeformOnlyOption,
 		};
 	}
+
 	if (note) {
 		return { kind: "saved-note", text: note, withGap: false };
 	}
+
 	return;
 }
 
@@ -174,8 +197,27 @@ function getPreviewLayout(
 	if (selectedOption?.isCustomOption) {
 		return "custom";
 	}
-	return context.width >= UI_DIMENSIONS.previewWideMinWidth &&
-		context.options.length > 0
+
+	if (
+		context.width < UI_DIMENSIONS.previewWideMinWidth ||
+		context.options.length === 0
+	) {
+		return "stacked";
+	}
+
+	// Beside the options only when the widest preview line fits the right column.
+	const leftWidth = measurePreviewLeftWidth(
+		context.options.map((option) => ({
+			label: option.label,
+			recommended: option.recommended,
+		})),
+		context.width
+	);
+
+	return previewFitsBox(
+		selectedOption?.preview,
+		getPreviewRightWidth(leftWidth, context.width)
+	)
 		? "wide"
 		: "stacked";
 }
@@ -188,6 +230,7 @@ function getOptionPrefix(
 	if (questionType !== "multi") {
 		return "";
 	}
+
 	return `[${answered ? "✓" : " "}] `;
 }
 
@@ -198,8 +241,10 @@ function getOptionColor(
 	if (answered) {
 		return "success";
 	}
+
 	if (selected) {
 		return "accent";
 	}
+
 	return "text";
 }

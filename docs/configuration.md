@@ -16,11 +16,13 @@ pi-ask treats this file as user-owned config. It does not rewrite or back up the
 
 Default path:
 
-`~/.pi/agent/extensions/pi-ask.json`
+`<agent-dir>/pi-ask.json`
+
+`<agent-dir>` is pi's agent directory: `PI_CODING_AGENT_DIR` (or `pi --agent-dir`) when set, otherwise `~/.pi/agent`. The file sits there beside other extensions' config files.
 
 If the file does not exist yet, pi-ask attempts to create it with the current default settings when the extension loads to register the replay shortcut. If the config location is read-only or managed outside pi-ask, pi-ask uses built-in defaults for the session and leaves disk unchanged.
 
-If the current file is missing, pi-ask reads the upstream `~/.pi/agent/extensions/eko24ive-pi-ask.json` as a fallback. It also supports the older `~/.pi/agent/eko24ive-pi-ask.json` location. The current file wins when both exist. Loading never changes either legacy file; saving always writes `pi-ask.json` and never renames or backs up a legacy file.
+If the current file is missing, pi-ask reads these earlier locations as a fallback, in this order: `<agent-dir>/extensions/pi-ask.json` (pi-ask 1.2 and earlier), the upstream `<agent-dir>/extensions/eko24ive-pi-ask.json`, and the older `<agent-dir>/eko24ive-pi-ask.json`. The current file wins when it exists. Loading never changes either legacy file; saving always writes `pi-ask.json` and never renames or backs up a legacy file.
 
 ## Config versions and migrations
 
@@ -51,7 +53,7 @@ Unsupported future versions or invalid files are left unchanged and defaults are
     "showFooterHints": true
   },
   "keymaps": {
-    "global": { "dismiss": ["ctrl+c"], "settings": ["?"] },
+    "global": { "dismiss": ["ctrl+c"], "settings": ["?"], "minimize": ["alt+?", "alt+/"], "maximize": ["alt+m"] },
     "main": {
       "confirm": ["enter"],
       "cancel": ["esc"],
@@ -65,6 +67,8 @@ Unsupported future versions or invalid files are left unchanged and defaults are
       "pageDown": ["shift+down", "pageDown"],
       "previewUp": ["["],
       "previewDown": ["]"],
+      "previewLeft": ["<"],
+      "previewRight": [">"],
       "optionNote": ["n"],
       "questionNote": ["shift+n"]
     },
@@ -100,7 +104,7 @@ Unsupported future versions or invalid files are left unchanged and defaults are
 
 ## Main editor replay shortcut
 
-`shortcuts.replay` runs the same current-branch replay flow as `/ask:replay`, including its notice when no ask is available. The default is `"ctrl+shift+r"`. It is not a Pi 1.0.2 built-in binding or a pi-ask form binding. Set it to another supported Pi key id (for example `"alt+f7"`) or to `null` to turn it off. This is a main-editor shortcut, not a keymap inside the ask flow. Pi reports conflicts with other extension shortcuts and custom built-in keybindings at load. An invalid key id falls back to the default with a warning. Existing version 5 and legacy files without `shortcuts` use the default in memory; loading does not rewrite them. The shortcut registers at extension load, so run `/reload` or restart Pi after changing it. Settings saved during a session do not change the registered shortcut until reload.
+`shortcuts.replay` runs the same current-branch replay flow as `/ask:replay`, including its notice when no ask is available. The default is `"ctrl+shift+r"`. It is not a Pi 1.10.0 built-in binding or a pi-ask form binding. Set it to another supported Pi key id (for example `"alt+f7"`) or to `null` to turn it off. This is a main-editor shortcut, not a keymap inside the ask flow. Pi reports conflicts with other extension shortcuts and custom built-in keybindings at load. An invalid key id falls back to the default with a warning. Existing version 5 and legacy files without `shortcuts` use the default in memory; loading does not rewrite them. The shortcut registers at extension load, so run `/reload` or restart Pi after changing it. Settings saved during a session do not change the registered shortcut until reload.
 
 ## Answer extraction
 
@@ -227,7 +231,9 @@ Arrays are aliases: any listed key triggers the same action.
 "keymaps": {
   "global": {
     "dismiss": ["ctrl+c"],
-    "settings": ["?"]
+    "settings": ["?"],
+    "minimize": ["alt+?", "alt+/"],
+    "maximize": ["alt+m"]
   },
   "main": {
     "confirm": ["enter"],
@@ -242,6 +248,8 @@ Arrays are aliases: any listed key triggers the same action.
     "pageDown": ["shift+down", "pageDown"],
     "previewUp": ["["],
     "previewDown": ["]"],
+    "previewLeft": ["<"],
+    "previewRight": [">"],
     "optionNote": ["n"],
     "questionNote": ["shift+n"]
   },
@@ -270,15 +278,21 @@ Arrays are aliases: any listed key triggers the same action.
 }
 ```
 
+`global.minimize` (default `alt+?` and `alt+/`) minimizes the open ask form to a one-row reminder bar and restores it; it works from every view of the form, including the editors, the review tab and the settings overlay. A binding of a shifted symbol with a modifier also matches the form some terminals send for it, so `alt+?` matches `Alt+Shift+/` under legacy and kitty keyboard encoding. `alt+/` is a default too because the herdr app drops the Shift and sends Alt+? as Alt+/. Like the other global keys, it must not repeat a key of another pi-ask keymap that is active at the same time, including the settings overlay's keys (the shifted form counts as the same key; see Conflicts); the default is bound by none of pi's default keybindings, including the fullscreen transcript keys. A config file without `global.minimize` gets the default when no binding of yours uses it, without a schema version change (see Upgrading older keymaps).
+
+`global.maximize` (default `alt+m`) toggles the open form between half height and every available row but one, from the main flow and the editors (not from the settings overlay). Like `global.minimize`, a config file without it gets the default when no binding of yours uses it.
+
+While the form is minimized, Enter always restores it and Esc always does nothing. Both come before any keymap: a `global.dismiss`, `global.minimize` or other binding on Enter or Esc does not act on the minimized bar. Every other configured key works as usual there: the minimize key restores, and the dismiss key dismisses, with its dirty-ask confirmation.
+
 ### Contexts
 
-- `global`: active in the main ask flow and editors; duplicates with those contexts are invalid
+- `global`: active in the main ask flow and editors; in the settings overlay only `global.minimize` is active
 - `main`: question and review flow
 - `editor`: custom answer editor
 - `noteEditor`: question/option note editor
 - `settingsModal`: `/ask-settings` and `?` settings overlay
 
-The main-flow `pageUp` / `pageDown` actions move question focus by a visible page or scroll review answers with the selected action pinned. Their default aliases are Shift+Up / PageUp and Shift+Down / PageDown. In pi fullscreen mode, pi's transcript takes PageUp and PageDown first, so only Shift+Up / Shift+Down reach the ask flow. `previewUp` / `previewDown` scroll a long preview independently, with `[` and `]` as defaults. These actions may be remapped when a terminal takes the defaults. Existing version 5 configs without these four actions receive their defaults in memory; pi-ask does not rewrite the config file. Pi select up/down/confirm aliases also work in the ask flow. Pi select cancel is not used.
+The main-flow `pageUp` / `pageDown` actions scroll the form's scroll region by a page: on a question, focus moves to an option that starts in the new page; on the review tab the action bar and the answers scroll together as one column, focus stays on the selected action, and the next arrow key brings it back into view. Their default aliases are Shift+Up / PageUp and Shift+Down / PageDown. In pi fullscreen mode, pi's transcript takes PageUp and PageDown first, so only Shift+Up / Shift+Down reach the ask flow. `previewUp` / `previewDown` scroll the form's scroll region by half its height without moving focus, so a long preview, which renders at full height, can be read; `[` and `]` are the defaults. `previewLeft` / `previewRight` pan the drawing lines of a preview that is wider than the space by 8 columns; `<` and `>` are the defaults, and they are typed as text inside the answer and note editors. These actions may be remapped when a terminal takes the defaults. Existing version 5 configs without these six actions receive their free default keys in memory (see Upgrading older keymaps); pi-ask does not rewrite the config file. Pi select up/down/confirm aliases also work in the ask flow. Pi select cancel is not used.
 
 ### Allowed bindings
 
@@ -286,8 +300,7 @@ Each action accepts any `pi-tui` key id string, as long as it is:
 
 - supported by `pi-tui`
 - not a fixed numeric shortcut (`1` through `9`)
-- not duplicated within the same context
-- not duplicated between `global` and `main`, `editor`, or `noteEditor`
+- not bound to two actions that are active at the same time (see Conflicts)
 
 Examples of valid bindings:
 
@@ -315,6 +328,25 @@ Examples:
 - `pageup` -> `pageUp`
 - `pagedown` -> `pageDown`
 
+### Conflicts
+
+Two actions that read the same key press must not share a key. These contexts are active at the same time:
+
+- `global` with `main` (question and review flow)
+- `global` with `editor`
+- `global` with `noteEditor`
+- `global.minimize` with `settingsModal`, because the minimize key also works in the settings overlay; `global.dismiss` and `global.settings` are not active there, so the default `settingsModal.close` keys `ctrl+c` and `?` stay valid
+
+Every context is also checked against itself. Equivalent encodings count as one key: a shifted symbol and Shift plus its US-layout base key are the same key press, with or without other modifiers. So `alt+?` and `alt+shift+/`, `ctrl+{` and `ctrl+shift+[`, and `?` and `shift+/` conflict. Keys that terminals send as the same bytes are one key too, exactly as far as pi-tui matches them alike: `ctrl+[` and `esc`, `ctrl+i` and `tab`, `ctrl+m` and `enter`, `ctrl+j` and `enter` or `shift+enter`, `ctrl+alt+m` and `alt+enter`, `ctrl+h` and `backspace`, `ctrl+alt+h` and `alt+backspace`, `ctrl+-` and `ctrl+_` (also with `alt`), and `alt+b`, `alt+f`, `alt+n`, `alt+p` with `alt+left`, `alt+right`, `alt+down`, `alt+up`. So `global.minimize: ["ctrl+["]` conflicts with the default Esc keys of `main.cancel` and `settingsModal.close`. For example, `global.settings: ["alt+shift+/"]` next to the default `global.minimize: ["alt+?"]`, or `settingsModal.close: ["alt+?"]`, is a conflict. A conflict makes the keymaps invalid (see Invalid keymaps behavior); the notice names the two actions and the key.
+
+### Upgrading older keymaps
+
+Some actions were added after a config file version: `global.minimize`, `main.changeQuestionType`, `main.pageUp`, `main.pageDown`, `main.previewUp`, `main.previewDown`, `main.previewLeft`, and `main.previewRight`. A legacy flat `keymaps` object (schema versions 1 to 3: `confirm`, `cancel`, `dismiss`, `toggle`, `optionNote`, `questionNote`) sets only the actions it names (with `confirm` and `cancel` also setting the editors' submit/save and close); every other action counts as not set. When an action is not set (missing from the config file, or one of the added actions set to an empty list), pi-ask keeps every binding you set and gives the action each of its default keys that no action active at the same time already uses, equivalent encodings included. A default key that is taken is left out, and the action may stay unbound; a notice in the ask form and the settings overlay names the action and the key, for example:
+
+`Keymap main.previewLeft did not get its default key <, because main.optionNote already uses it. main.previewLeft has no key; set one in the config and restart pi or run /reload.`
+
+Your keymaps are never replaced by the defaults because of a new action. Nothing is written to disk on load. Saving a setting from `/ask-settings` leaves an unbound new action out of the file, so its default is offered again once its key is free. To use the action, add a free key for it to the config and run `/reload`. While `global.minimize` has no key, the settings overlay shows `Minimize / restore: unbound`; a left click on `[-]` still minimizes in fullscreen pi.
+
 ### Fixed bindings
 
 These are intentionally not configurable:
@@ -337,8 +369,7 @@ Invalid keymaps include:
 
 - missing one of the required contexts or actions
 - unsupported key syntax
-- duplicate bindings within one context
-- duplicate bindings between `global` and `main`, `editor`, or `noteEditor`
+- one key, in any equivalent encoding, bound to two actions that are active at the same time (see Conflicts)
 - use of fixed numeric shortcuts (`1` through `9`)
 
 ## Example custom config
@@ -378,6 +409,8 @@ Invalid keymaps include:
       "pageDown": ["shift+down", "pageDown"],
       "previewUp": ["["],
       "previewDown": ["]"],
+      "previewLeft": ["<"],
+      "previewRight": [">"],
       "optionNote": ["x"],
       "questionNote": ["shift+x"]
     },
@@ -426,7 +459,7 @@ When editing this config for a user:
 - preserve `answer.extractionModels` as explicit provider/id pairs
 - keep `answer.extractionRetries` between `0` and `3`
 - do not assign fixed numeric shortcuts (`1` through `9`) to configurable actions
-- do not create duplicate bindings within a context or between `global` and `main`, `editor`, or `noteEditor`
+- do not bind one key, in any equivalent encoding (`alt+?` = `alt+shift+/`, `ctrl+[` = `esc`, `ctrl+i` = `tab`, `ctrl+m` = `enter`), to two actions that are active at the same time (see Conflicts), including `global.minimize` against `settingsModal`
 - preserve existing `notifications.channels` unless the user asks to change notification targets
 - only toggle `notifications.enabled` unless the user asks to configure channels
 - use the settings reset action only when the user explicitly asks to restore pi-ask defaults

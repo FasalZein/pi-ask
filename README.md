@@ -7,7 +7,7 @@ pi-ask is a [pi](https://pi.dev) extension. It gives the agent an `ask_user` too
 
 ## Install
 
-pi-ask needs pi 0.99.0 or later. The project checks run against pi 1.0.2 and against the 0.99.0 floor. On older pi, stay on pi-ask 1.0.1.
+pi-ask needs pi 0.99.0 or later. The project checks run against pi 1.10.0 and against the 0.99.0 floor. On older pi, stay on pi-ask 1.0.1.
 
 ```bash
 pi install git:github.com/FasalZein/pi-ask
@@ -39,9 +39,12 @@ pi-ask is not published to npm. Install it from GitHub.
 - `Ctrl+V` (`Alt+V` on Windows) pastes a clipboard image as a temporary file path, as in pi's main editor.
 - Notes: `n` adds a note to an option, and `Shift+N` adds a note to the question.
 - Review tab with three actions: Submit returns the answers, Elaborate asks the agent to reply to your notes first, and Cancel closes the ask without answers.
-- Long lists and review answers page with `Shift+Up`/`Shift+Down` or `PageUp`/`PageDown`. In pi fullscreen mode, `PageUp`, `PageDown`, `Home`, and `End` scroll pi's transcript, so use `Shift+Up`/`Shift+Down` to page the form and `Ctrl+A`/`Ctrl+E` to move to the line start or end in editors. In fullscreen mode, the mouse wheel scrolls the form too.
-- The preview box uses the free rows of the terminal. Longer previews scroll with `[` and `]`.
-- A waiting indicator in the pi footer while an ask is open. Optional notifications (terminal bell or a shell command) tell you that a question waits.
+- The form takes at most half of the free rows (at least 10), so the chat above stays readable; what does not fit scrolls inside the form, with a scrollbar and a `↓ N` count in the key-hint row. Nothing is cut off.
+- Minimize: `Alt+?` or `Alt+/` (`global.minimize`) or a click on `[-]` shrinks the form to a one-row reminder bar that starts with `[+]`, so you can read the whole chat. Enter, `Alt+?` or a click on the bar brings the form back as you left it.
+- Full height: `Alt+M` (`global.maximize`) or a click on `[^]` at the right end of the header lets the form use every free row above pi's footer but one chat row; `Alt+M` or `[v]` returns it to half height.
+- `Shift+Up`/`Shift+Down` or `PageUp`/`PageDown` scroll the form by a page. In pi fullscreen mode, `PageUp`, `PageDown`, `Home`, and `End` scroll pi's transcript, so use `Shift+Up`/`Shift+Down` to scroll the form and `Ctrl+A`/`Ctrl+E` to move to the line start or end in editors. In fullscreen mode, the mouse wheel scrolls the form too, and a tap or click on an option focuses it (Enter or Space still chooses), on a tab opens it, and on a review action focuses it.
+- Previews show in full: beside the options when they fit, otherwise below them, with over-wide prose lines wrapped and marked `↪`. Over-wide diagrams (box-drawing, block and arrow lines) never wrap: `<` and `>` pan them sideways, with `‹` and `›` marking hidden columns. `[` and `]` scroll the form by half its height; plain ↑/↓ also scroll when the focused block or a long prompt reaches past the view. Beside the options, the option list stays in view while the preview scrolls; below them, the focused option's label (every row of a wrapped label, unless it would take more than a third of the scroll region) sticks at the top while you scroll through its preview.
+- Optional notifications (terminal bell or a shell command) tell you that a question waits.
 - Settings with `?` in the ask flow or `/ask-settings` in pi. You can change the keys of the ask flow. The number keys `1` to `9` and `@` are fixed.
 - Recovery: if pi stops while an ask is open, pi-ask opens the unanswered ask again on startup, resume, fork, or `/tree` navigation. After you submit or cancel the recovered ask, it does not open automatically again.
 - RPC mode uses pi dialogs. Other extensions in the same pi process can follow and answer an ask through local events. See [`docs/remote-events.md`](docs/remote-events.md).
@@ -59,7 +62,7 @@ The replay commands read only the current session branch. If you cancel a replay
 
 ## Configuration
 
-The configuration file is `~/.pi/agent/extensions/pi-ask.json`. It holds the behaviour switches, notifications, key bindings, the replay shortcut, and the `/answer` extraction models. After you edit the file, run `/reload` or restart pi.
+The configuration file is `pi-ask.json` in pi's agent directory: `$PI_CODING_AGENT_DIR/pi-ask.json`, which is `~/.pi/agent/pi-ask.json` when the variable is unset. A file at the earlier `extensions/pi-ask.json` still loads until the new file exists. It holds the behaviour switches, notifications, key bindings, the replay shortcut, and the `/answer` extraction models. After you edit the file, run `/reload` or restart pi.
 
 You can also ask the agent to change the configuration. Mention `/ask-settings`, `pi-ask settings`, `keymap`, or `keybinding`, and pi-ask tells the agent to read the configuration guide first.
 
@@ -100,7 +103,7 @@ Run the four gates before you commit:
 ```bash
 pnpm test
 pnpm typecheck
-pnpm run check:ci
+pnpm check
 pnpm run check:pi-floor
 ```
 

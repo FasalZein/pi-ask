@@ -1,77 +1,185 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateToolArguments } from "@earendil-works/pi-ai";
 import {
+	type JsonObject,
+	type ToolCall,
+	validateToolArguments,
+} from "@earendil-works/pi-ai";
+import {
+	type EventBus,
+	type ExtensionAPI,
 	initTheme,
+	type Theme,
+	type ToolDefinition,
 	ToolExecutionComponent,
+	type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import { registerAskTool } from "../src/ask-tool.ts";
-import { askToolCallText, askToolResultText } from "../src/ask-tool-helpers.ts";
+import {
+	holdAskRow,
+	isAskRowLive,
+	noteAskRowRedraw,
+	registerAskRowLiveness,
+	releaseAskRow,
+	settleAskRow,
+} from "../src/ask-row-liveness.ts";
+import {
+	askToolCallText,
+	askToolResultRows,
+	type renderAskToolCall,
+} from "../src/ask-tool-helpers.ts";
+import type { AskToolParamsSchema } from "../src/prompt-text.ts";
 import { AskOptionSchema, AskParamsSchema } from "../src/schema.ts";
-import type { AskParams } from "../src/types.ts";
+import type { AskParams, AskResult } from "../src/types.ts";
+import {
+	type CustomFactory,
+	type FormInput,
+	formInput,
+	inputOnlyTui,
+	noKeybindings,
+	plainTheme as plainUiTheme,
+	SkillRequestSchema,
+	StartedFlowSchema,
+} from "./pi-host-fakes.ts";
 
 const NON_INTERACTIVE_MESSAGE_RE =
 	/Needs user input: ask_user requires interactive TUI mode\./;
+
 const FIRST_QUESTION_RE = /1\. Goal: What should I optimize for\?/;
 const SPEED_OPTION_RE = /- Speed \[speed\]/;
 const CUSTOM_OPTION_RE = /- Type your own \[custom\]/;
+
 const DUPLICATE_ID_RE =
 	/questions\[1\]\.id: Question 2: duplicate question id "scope"/;
+
 const PREVIEW_RULE_RE =
 	/questions\[0\]\.options\[0\]\.preview: Question 1, option 1: preview questions require preview text for every option; add preview text or use type "single" instead/;
+
 const MISSING_OPTION_VALUE_RE =
 	/questions\[0\]\.options\[0\]\.value: Question 1, option 1: value is required/;
+
 const EMPTY_QUESTIONS_RE = /questions: At least one question is required/;
+
 const INVALID_TYPE_RE =
 	/questions\[0\]\.type: Question 1: invalid type "grid"; expected "single", "multi", or "preview"/;
+
 const CONTEXT_ARGUMENT_RE = /context/;
 const HAS_UI = "hasUI";
 const CONTEXT = "Speed and safety pull this plan in different directions.";
+
 const BLANK_CONTEXT_ISSUE = {
 	path: "context",
 	message:
 		"Context is required: write the explanation that the chat shows above the form",
 };
+
 // Strips SGR escape codes, so rendered rows compare as plain text.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escapes start with ESC.
+// oxlint-disable-next-line no-control-regex -- ANSI escapes start with ESC.
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const BG_TAG_RE = /<tool\w+Bg>/g;
+
 const noop = () => {
 	// intentional test callback
 };
 
+type AskToolDefinition = Parameters<ExtensionAPI["registerTool"]>[0];
+
+type AskToolCallArgs = Parameters<typeof askToolCallText>[0];
+
+type ToolRowState = Parameters<typeof renderAskToolCall>[2];
+
+/** A tool result as these tests build it; pi sends empty details when schema validation fails. */
+interface ResultFixture {
+	content: Array<{ text: string; type: string }>;
+	details: Partial<AskResult>;
+}
+
+/**
+ * The registered ask_user tool as these tests drive it: execute takes the partial contexts each
+ * test builds, and the renderers take the test's theme, row states and result fixtures.
+ */
+interface RegisteredAskTool {
+	execute: (...args: any[]) => Promise<any>;
+	executionMode?: string;
+	exposure?: string;
+	parameters: typeof AskToolParamsSchema;
+	prepareArguments: NonNullable<
+		ToolDefinition<typeof AskToolParamsSchema>["prepareArguments"]
+	>;
+	promptGuidelines: string[];
+	renderCall: (
+		args: AskToolCallArgs,
+		theme: Theme,
+		state: ToolRowState
+	) => Rendered;
+	renderResult: (
+		result: ResultFixture,
+		options: ToolRenderResultOptions | undefined,
+		theme: Theme,
+		state: ToolRowState
+	) => Rendered;
+	renderShell?: string;
+}
+
+/**
+ * The ask_user definition as these tests drive it. TypeScript cannot relate pi's generic
+ * definition type to this narrower view, whose parameter types differ in every renderer.
+ */
+function asRegisteredAskTool(definition: AskToolDefinition): RegisteredAskTool {
+	// SAFETY: registerAskTool registers parameters: AskToolParamsSchema; execute is called with
+	// partial contexts that hold what each tested flow reads; the renderers draw through bold(),
+	// fg() and bg() only, read only isPartial, isError and outputPad from the row state, ignore
+	// their options, and tolerate pi's empty details.
+	return definition as never;
+}
+
 function registerMockTool() {
-	const tools: Record<string, unknown>[] = [];
+	const definitions: AskToolDefinition[] = [];
 	const entries: Array<{ customType: string; data: unknown }> = [];
-	registerAskTool({
-		getCommands() {
-			return [];
-		},
-		appendEntry(customType: string, data: unknown) {
-			entries.push({ customType, data });
-		},
-		registerTool(tool: unknown) {
-			tools.push(tool as Record<string, unknown>);
-		},
-	} as never);
+
+	const pi: Pick<ExtensionAPI, "appendEntry" | "getCommands" | "registerTool"> =
+		{
+			getCommands() {
+				return [];
+			},
+			appendEntry(customType, data) {
+				entries.push({ customType, data });
+			},
+			registerTool(definition) {
+				// SAFETY: registerAskTool registers one tool definition; this only widens its type
+				// parameters to their constraints.
+				definitions.push(definition as AskToolDefinition);
+			},
+		};
+
+	// SAFETY: registration calls only registerTool, and the tool only appendEntry and
+	// getCommands. It passes the absent pi.exec and pi.events on: exec runs only for command
+	// notification channels, which the default config has none of, and events only for skill
+	// delivery, which needs skills that getCommands does not list.
+	registerAskTool(pi as ExtensionAPI);
+	const [definition] = definitions;
+	assert(definition, "ask_user registers a tool");
+
 	return {
+		definition,
 		entries,
-		tool: tools[0] as {
-			execute: (...args: any[]) => Promise<any>;
-			parameters: Record<string, any>;
-			prepareArguments: (args: unknown) => unknown;
-			promptGuidelines: string[];
-			renderCall: (args: unknown, theme: any, state: unknown) => Rendered;
-			renderResult: (
-				result: any,
-				options: unknown,
-				theme: any,
-				state: unknown
-			) => Rendered;
-			renderShell?: string;
-		},
+		tool: asRegisteredAskTool(definition),
 	};
+}
+
+/** A schema that carries a description, as the model reads it. */
+const DescribedSchema = Type.Object({ description: Type.String() });
+
+const StoredTimestampSchema = Type.Object({ timestamp: Type.Number() });
+
+/** The timestamp of a stored ask payload, which the store takes from the clock. */
+function storedTimestamp<T>(data: T): number {
+	assert(Value.Check(StoredTimestampSchema, data));
+
+	return data.timestamp;
 }
 
 interface Rendered {
@@ -85,7 +193,7 @@ function rows(component: Rendered, width = 60): string[] {
 		.map((line) => line.replace(ANSI_RE, "").trimEnd());
 }
 
-function makeCtx(hasUi: boolean, mode = hasUi ? "tui" : "print"): unknown {
+function makeCtx(hasUi: boolean, mode = hasUi ? "tui" : "print") {
 	return { [HAS_UI]: hasUi, mode };
 }
 
@@ -119,12 +227,15 @@ test("ask option schema and tool guidance support grounded recommendations", () 
 		}),
 		true
 	);
+
+	const { recommended } =
+		tool.parameters.properties.questions.items.properties.options.items
+			.properties;
+
+	assert(Value.Check(DescribedSchema, recommended));
+
 	assert(
-		[
-			...tool.promptGuidelines,
-			tool.parameters.properties.questions.items.properties.options.items
-				.properties.recommended.description,
-		].some(
+		[...tool.promptGuidelines, recommended.description].some(
 			(guidance) =>
 				guidance.includes("grounded") && guidance.includes("`context`")
 		)
@@ -149,18 +260,12 @@ test("ask params schema constrains question types", () => {
 
 test("ask_user runs sequentially with other tools in its batch", () => {
 	const { tool } = registerMockTool();
-	assert.equal(
-		(tool as typeof tool & { executionMode?: string }).executionMode,
-		"sequential"
-	);
+	assert.equal(tool.executionMode, "sequential");
 });
 
 test("ask_user is declared to the model but not callable from codemode scripts", () => {
 	const { tool } = registerMockTool();
-	assert.equal(
-		(tool as typeof tool & { exposure?: string }).exposure,
-		"model-only"
-	);
+	assert.equal(tool.exposure, "model-only");
 });
 
 test("a pre-aborted ask returns without opening the UI", async () => {
@@ -168,6 +273,7 @@ test("a pre-aborted ask returns without opening the UI", async () => {
 	const abort = new AbortController();
 	abort.abort();
 	let opened = false;
+
 	const result = await tool.execute(
 		"pre-aborted",
 		sampleParams(),
@@ -182,6 +288,7 @@ test("a pre-aborted ask returns without opening the UI", async () => {
 			},
 		}
 	);
+
 	assert.equal(opened, false);
 	assert.equal(result.details.cancelReason, "aborted");
 	assert.deepEqual(result.details.answers, {});
@@ -193,31 +300,38 @@ test("a pre-aborted ask returns without opening the UI", async () => {
 
 test("abort closes an open ask and emits remote completion", async () => {
 	const abort = new AbortController();
+
 	const updates: Array<{
 		content: Array<{ text: string }>;
 		details: { answers: Record<string, { values: string[] }> };
 	}> = [];
+
 	const events: Array<{ channel: string; data: any }> = [];
-	const handlers = new Map<string, (data: unknown) => void>();
-	const { createRemoteAskRuntime, PI_ASK_COMPLETED_EVENT } = await import(
-		"../src/remote-ask.ts"
-	);
-	const remote = createRemoteAskRuntime({
-		emit(channel: string, data: unknown) {
+	const handlers = new Map<string, Parameters<EventBus["on"]>[1]>();
+
+	const { createRemoteAskRuntime, PI_ASK_COMPLETED_EVENT } =
+		await import("../src/remote-ask.ts");
+
+	const bus: EventBus = {
+		emit(channel, data) {
 			events.push({ channel, data });
 		},
-		on(channel: string, handler: (data: unknown) => void) {
+		on(channel, handler) {
 			handlers.set(channel, handler);
+
 			return () => {
 				handlers.delete(channel);
 			};
 		},
-	} as never);
+	};
+
+	const remote = createRemoteAskRuntime(bus);
 	const tools: any[] = [];
-	registerAskTool(
+
+	const pi: Pick<ExtensionAPI, "appendEntry" | "getCommands" | "registerTool"> =
 		{
-			registerTool(value: unknown) {
-				tools.push(value);
+			registerTool(definition) {
+				tools.push(definition);
 			},
 			appendEntry() {
 				// The fake only observes remote completion.
@@ -225,15 +339,20 @@ test("abort closes an open ask and emits remote completion", async () => {
 			getCommands() {
 				return [];
 			},
-		} as never,
-		remote
-	);
+		};
+
+	// SAFETY: registration calls only registerTool, and the aborted flow only appendEntry and
+	// getCommands; the absent pi.exec and pi.events serve notification commands and skill
+	// delivery, which this flow never reaches.
+	registerAskTool(pi as ExtensionAPI, remote);
 	let opened = false;
-	let component: { handleInput(data: string): void } | undefined;
+	let component: FormInput | undefined;
 	let signalOpened: () => void = noop;
+
 	const opening = new Promise<void>((resolve) => {
 		signalOpened = resolve;
 	});
+
 	const pending = tools[0].execute(
 		"call-abort",
 		sampleParams(),
@@ -246,41 +365,34 @@ test("abort closes an open ask and emits remote completion", async () => {
 				setWorkingVisible() {
 					// Visibility does not affect lifecycle.
 				},
-				custom(callback: (...args: unknown[]) => unknown) {
+				custom(factory: CustomFactory) {
 					opened = true;
 					signalOpened();
+
 					return new Promise((resolve) => {
-						component = callback(
-							{
-								requestRender() {
-									// Rendering does not affect lifecycle.
-								},
-							},
-							{
-								bg: (_: string, text: string) => text,
-								fg: (_: string, text: string) => text,
-							},
-							{},
-							resolve
-						) as typeof component;
+						component = formInput(
+							factory(inputOnlyTui(), plainUiTheme(), noKeybindings(), resolve)
+						);
 					});
 				},
 			},
 		}
 	);
+
 	await opening;
 	assert.equal(opened, true);
 	assert(component);
 	component.handleInput("1");
+	// The first update is the empty report at form open (DESIGN.md Transcript rows, Form open).
 	assert.deepEqual(
 		updates.map((update) => update.content[0].text),
-		["Goal: Speed"]
+		["Goal: (no answer)", "Goal: Speed"]
 	);
-	assert.deepEqual(updates[0].details.answers.goal.values, ["speed"]);
+	assert.deepEqual(updates[1].details.answers.goal.values, ["speed"]);
 	abort.abort();
 	const result = await pending;
 	component.handleInput("2");
-	assert.equal(updates.length, 1);
+	assert.equal(updates.length, 2);
 	assert.equal(result.details.cancelReason, "aborted");
 	assert.deepEqual(result.details.answers, {});
 	assert.equal(
@@ -308,7 +420,7 @@ test("ask tool stores valid payloads as soon as they are called", async () => {
 		source: "tool",
 		params,
 		sourceEntryId: "call-1",
-		timestamp: (entries[0].data as { timestamp: number }).timestamp,
+		timestamp: storedTimestamp(entries[0].data),
 	});
 });
 
@@ -343,6 +455,7 @@ test("ask tool returns pending questions in non-interactive mode", async () => {
 
 test("ask tool reports unavailable UI in JSON mode without changing its content", async () => {
 	const { tool } = registerMockTool();
+
 	const result = await tool.execute(
 		"call-json",
 		sampleParams(),
@@ -367,7 +480,8 @@ test("ask tool reports unavailable UI in JSON mode without changing its content"
 
 test("ask tool reports a user cancel from the TUI", async () => {
 	const { tool } = registerMockTool();
-	let component: { handleInput(data: string): void } | undefined;
+	let component: FormInput | undefined;
+
 	const resultPromise = tool.execute(
 		"call-tui",
 		sampleParams(),
@@ -380,21 +494,11 @@ test("ask tool reports a user cancel from the TUI", async () => {
 				setWorkingVisible() {
 					// Visibility does not affect this tool result test.
 				},
-				custom(callback: (...args: unknown[]) => unknown) {
+				custom(factory: CustomFactory) {
 					return new Promise((resolve) => {
-						component = callback(
-							{
-								requestRender() {
-									// Rendering does not affect this tool result test.
-								},
-							},
-							{
-								bg: (_color: string, text: string) => text,
-								fg: (_color: string, text: string) => text,
-							},
-							{},
-							resolve
-						) as typeof component;
+						component = formInput(
+							factory(inputOnlyTui(), plainUiTheme(), noKeybindings(), resolve)
+						);
 					});
 				},
 			},
@@ -491,7 +595,7 @@ test("ask tool reports missing option values with structured issues", async () =
 				{
 					id: "api_style",
 					prompt: "Pick API style",
-					options: [{ label: "REST" } as never],
+					options: [{ label: "REST" }],
 				},
 			],
 		},
@@ -553,7 +657,7 @@ test("ask tool reports invalid question types with structured issues", async () 
 				{
 					id: "layout",
 					prompt: "Pick layout",
-					type: "grid" as never,
+					type: "grid",
 					options: [{ value: "compact", label: "Compact" }],
 				},
 			],
@@ -615,6 +719,7 @@ test("ask tool reports preview validation with structured issues", async () => {
 
 test("ask tool accepts blank optional presentation fields", async () => {
 	const { tool } = registerMockTool();
+
 	const params: AskParams = {
 		context: CONTEXT,
 		title: "   ",
@@ -634,7 +739,9 @@ test("ask tool accepts blank optional presentation fields", async () => {
 			},
 		],
 	};
+
 	assert.equal(Value.Check(AskParamsSchema, params), true);
+
 	const result = await tool.execute(
 		"call-blank-optionals",
 		params,
@@ -650,6 +757,7 @@ test("ask tool accepts blank optional presentation fields", async () => {
 
 test("ask tool prepares missing and blank option labels before schema validation", async () => {
 	const { tool } = registerMockTool();
+
 	const raw = {
 		context: CONTEXT,
 		questions: [
@@ -666,8 +774,8 @@ test("ask tool prepares missing and blank option labels before schema validation
 	};
 
 	assert.equal(Value.Check(AskParamsSchema, raw), false);
-	const prepared = tool.prepareArguments(raw) as AskParams;
-	assert.equal(Value.Check(AskParamsSchema, prepared), true);
+	const prepared = tool.prepareArguments(raw);
+	assert(Value.Check(AskParamsSchema, prepared));
 	assert.deepEqual(
 		prepared.questions[0]?.options.map((option) => option.label),
 		["Region local kms reencrypt dek", "Follow up", "Existing label"]
@@ -680,12 +788,14 @@ test("ask tool prepares missing and blank option labels before schema validation
 		noop,
 		makeCtx(false)
 	);
+
 	assert.equal(result.details.error, undefined);
 });
 
 test("a question without a type becomes a preview question when every option has preview text", async () => {
 	const { tool } = registerMockTool();
 	const option = (label: string, preview?: string) => ({ label, preview });
+
 	const raw = {
 		context: CONTEXT,
 		questions: [
@@ -712,11 +822,13 @@ test("a question without a type becomes a preview question when every option has
 			},
 		],
 	};
-	const prepared = tool.prepareArguments(raw) as AskParams;
+
+	const prepared = tool.prepareArguments(raw);
 	assert.deepEqual(
-		prepared.questions.map((question) => question.type),
+		prepared.questions?.map((question) => question.type),
 		["preview", undefined, undefined, "multi"]
 	);
+
 	const result = await tool.execute(
 		"call-inferred-preview",
 		prepared,
@@ -724,6 +836,7 @@ test("a question without a type becomes a preview question when every option has
 		noop,
 		makeCtx(false)
 	);
+
 	assert.deepEqual(
 		result.details.questions.map((question: { type: string }) => question.type),
 		["preview", "single", "single", "multi"]
@@ -746,6 +859,7 @@ test("public schema requires semantic identifiers and labels", () => {
 			},
 		],
 	};
+
 	assert.equal(Value.Check(AskParamsSchema, missingLabel), false);
 });
 
@@ -769,6 +883,7 @@ test("an ask without context returns an invalid payload, opens no form and saves
 	for (const context of [undefined, "", " \n\t "]) {
 		const { tool, entries } = registerMockTool();
 		let opened = false;
+
 		const result = await tool.execute(
 			"call-blank-context",
 			{ ...sampleParams(), context },
@@ -786,6 +901,7 @@ test("an ask without context returns an invalid payload, opens no form and saves
 				},
 			}
 		);
+
 		assert.equal(result.isError, true, String(context));
 		assert.equal(result.details.cancelReason, "invalid_input");
 		assert.deepEqual(result.details.error.issues, [BLANK_CONTEXT_ISSUE]);
@@ -801,16 +917,23 @@ test("an ask without context returns an invalid payload, opens no form and saves
 test("a number or boolean context fails pi's argument validation instead of becoming text", () => {
 	// pi converts primitives to the schema type before validation; the call renderer still
 	// reads the raw argument, so a converted context would open a form with no explanation.
-	const { tool } = registerMockTool();
+	const { definition, tool } = registerMockTool();
+
 	for (const context of [42, true]) {
-		const toolCall = {
+		const toolCall: ToolCall = {
 			type: "toolCall",
 			id: "call-non-string-context",
 			name: "ask_user",
-			arguments: tool.prepareArguments({ ...sampleParams(), context }),
+			// SAFETY: prepareArguments only reshapes the JSON arguments of a tool call, so its
+			// result is JSON data as well.
+			arguments: tool.prepareArguments({
+				...sampleParams(),
+				context,
+			}) as JsonObject,
 		};
+
 		assert.throws(
-			() => validateToolArguments(tool as never, toolCall as never),
+			() => validateToolArguments(definition, toolCall),
 			CONTEXT_ARGUMENT_RE,
 			String(context)
 		);
@@ -819,6 +942,7 @@ test("a number or boolean context fails pi's argument validation instead of beco
 
 test("a blank context is reported with the question issues in one result", async () => {
 	const { tool } = registerMockTool();
+
 	const result = await tool.execute(
 		"call-all-issues",
 		{ questions: [] },
@@ -826,27 +950,50 @@ test("a blank context is reported with the question issues in one result", async
 		noop,
 		makeCtx(false)
 	);
+
 	assert.deepEqual(result.details.error.issues, [
 		BLANK_CONTEXT_ISSUE,
 		{ path: "questions", message: "At least one question is required" },
 	]);
 });
 
+// SAFETY: ask_user's renderers draw through bold(), fg() and bg() only.
 const plainTheme = {
 	bold: (text: string) => text,
 	fg: (_token: string, text: string) => text,
 	bg: (token: string, text: string) => `<${token}>${text}`,
-};
+} as Theme;
+
 const pending = { isPartial: true, isError: false };
 const succeeded = { isPartial: false, isError: false };
 const failed = { isPartial: false, isError: true };
+
 const twoQuestions = [
 	{ label: "Goal", options: [], prompt: "Q?", id: "goal" },
 	{ label: "Tone", options: [], prompt: "Q?", id: "tone" },
 ];
-const cancelledResult = {
+
+const cancelledResult: ResultFixture = {
 	content: [{ type: "text", text: "ignored" }],
 	details: { cancelled: true, mode: "submit", questions: [], answers: {} },
+};
+
+/** A result reported while the form is open: Goal answered, Tone not yet. */
+const partialResult: ResultFixture = {
+	content: [{ type: "text", text: "ignored" }],
+	details: {
+		cancelled: false,
+		mode: "submit",
+		questions: twoQuestions.map(({ id, label, prompt }) => ({
+			id,
+			label,
+			prompt,
+			type: "single" as const,
+		})),
+		answers: {
+			goal: { values: ["speed"], labels: ["Speed"], indices: [1] },
+		},
+	},
 };
 
 test("ask_user draws its own rows: the context as a message above the tool header", () => {
@@ -865,61 +1012,80 @@ test("ask_user draws its own rows: the context as a message above the tool heade
 				pending
 			)
 		),
-		[
-			" The ADR names deepseek-v4.1-flash.",
-			"",
-			" ask_user 2 question(s) (Goal, Tone)",
-		]
+		[" The ADR names deepseek-v4.1-flash.", "", " ▸ Ask 2 questions"]
 	);
 });
 
-test("a call without context shows only the tool header", () => {
+// DESIGN.md Transcript rows, Header: `▸ Ask`, the bold title, `· N questions`; no labels; `▸ Ask`
+// alone while no question has streamed.
+test("the header shows the title and question count, or Ask alone before any question", () => {
 	const { tool } = registerMockTool();
+
+	const header = (args: AskToolCallArgs) =>
+		rows(tool.renderCall(args, plainTheme, pending));
+
 	for (const context of [undefined, " \n "]) {
 		assert.deepEqual(
-			rows(
-				tool.renderCall(
-					{ context, questions: twoQuestions },
-					plainTheme,
-					pending
-				)
-			),
-			[" ask_user 2 question(s) (Goal, Tone)"],
+			header({ context, questions: twoQuestions }),
+			[" ▸ Ask 2 questions"],
 			String(context)
 		);
 	}
+
+	assert.deepEqual(
+		header({ title: "Release plan", questions: twoQuestions.slice(0, 1) }),
+		[" ▸ Ask Release plan · 1 question"]
+	);
+	assert.deepEqual(header({ title: "Release plan" }), [" ▸ Ask"]);
+	assert.deepEqual(header({ context: "Streaming" }).at(-1), " ▸ Ask");
 });
 
 test("a finished call puts its header and result in a box with the result's background", () => {
 	initTheme("dark");
 	const { tool } = registerMockTool();
 	const call = { context: "Read this.", questions: twoQuestions };
-	assert.deepEqual(rows(tool.renderCall(call, plainTheme, succeeded)), [
+	const finished = { ...succeeded, state: { hasResult: true } };
+	assert.deepEqual(rows(tool.renderCall(call, plainTheme, finished)), [
 		" Read this.",
 		"",
 		"<toolSuccessBg>",
-		"<toolSuccessBg> ask_user 2 question(s) (Goal, Tone)",
+		"<toolSuccessBg> ▸ Ask 2 questions",
 	]);
 	assert.deepEqual(
 		rows(tool.renderResult(cancelledResult, undefined, plainTheme, succeeded)),
-		["<toolSuccessBg> Cancelled", "<toolSuccessBg>"]
+		["<toolSuccessBg> ✗ Cancelled", "<toolSuccessBg>"]
 	);
-	assert.deepEqual(rows(tool.renderCall(call, plainTheme, failed)).slice(2), [
-		"<toolErrorBg>",
-		"<toolErrorBg> ask_user 2 question(s) (Goal, Tone)",
-	]);
-	const invalid = {
+	assert.deepEqual(
+		rows(
+			tool.renderCall(call, plainTheme, {
+				...failed,
+				state: { hasResult: true },
+			})
+		).slice(2),
+		["<toolErrorBg>", "<toolErrorBg> ▸ Ask 2 questions"]
+	);
+
+	const invalid: ResultFixture = {
 		content: [{ type: "text", text: "ignored" }],
 		details: {
 			...cancelledResult.details,
-			error: { kind: "invalid_input", issues: [] },
+			error: {
+				kind: "invalid_input",
+				issues: [{ path: "context", message: "Context is required" }],
+			},
 		},
 	};
+
 	assert.deepEqual(
 		rows(tool.renderResult(invalid, undefined, plainTheme, failed)),
-		["<toolErrorBg> Invalid tool payload", "<toolErrorBg>"]
+		[
+			"<toolErrorBg> ✗ Invalid ask",
+			"<toolErrorBg>   context  Context is required",
+			"<toolErrorBg>",
+		]
 	);
-	const schemaError = {
+
+	const schemaError: ResultFixture = {
 		content: [
 			{
 				type: "text",
@@ -928,6 +1094,7 @@ test("a finished call puts its header and result in a box with the result's back
 		],
 		details: {},
 	};
+
 	assert.deepEqual(
 		rows(tool.renderResult(schemaError, undefined, plainTheme, failed)),
 		[
@@ -937,12 +1104,73 @@ test("a finished call puts its header and result in a box with the result's back
 	);
 });
 
-test("answers reported while the form is open show without a box", () => {
-	const { tool } = registerMockTool();
-	assert.deepEqual(
-		rows(tool.renderResult(cancelledResult, undefined, plainTheme, pending)),
-		[" Cancelled"]
+// DESIGN.md Overview and Transcript rows, Header: a long title wraps, its later rows indented 2
+// cells, and nothing is cut.
+test("a long title wraps within the width with its later rows indented", () => {
+	const words = Array.from(
+		{ length: 12 },
+		(_, index) => `Rollbackstrategy${String.fromCharCode(65 + index)}`
 	);
+
+	const { tool } = registerMockTool();
+
+	for (const state of [pending, succeeded, { ...pending, outputPad: 3 }]) {
+		const pad = "outputPad" in state ? state.outputPad : 1;
+		// The plain theme marks a background with a <token> tag, which takes no columns.
+
+		const lines = tool
+			.renderCall(
+				{ title: words.join(" "), questions: twoQuestions },
+				plainTheme,
+				state
+			)
+			.render(46)
+			.map((line) => line.replace(ANSI_RE, "").replace(BG_TAG_RE, ""))
+			.filter((line) => line.trim());
+
+		const text = lines.join(" ").replace(/\s+/g, " ");
+
+		for (const word of [...words, "· 2 questions"]) {
+			assert(text.includes(word), `${word} in ${JSON.stringify(state)}`);
+		}
+
+		for (const line of lines) {
+			assert(visibleWidth(line) <= 46, line);
+		}
+
+		assert(lines.length > 2, "the header wraps to several lines");
+
+		for (const line of lines.slice(1)) {
+			assert(line.startsWith(" ".repeat(pad + 2)), line);
+		}
+	}
+});
+
+// DESIGN.md Transcript rows, Box: `toolPendingBg` only while the call streams or its form is
+// open in this pi process; with no result and no open form there is no background.
+test("a partial result has the pending background only while its form is open", () => {
+	const { tool } = registerMockTool();
+	const open = { ...pending, toolCallId: "call-open-form" };
+
+	assert.deepEqual(
+		rows(tool.renderResult(partialResult, undefined, plainTheme, open)),
+		[" ● Goal  Speed", " ○ Tone  no answer"]
+	);
+
+	holdAskRow("call-open-form");
+
+	try {
+		assert.deepEqual(
+			rows(tool.renderResult(partialResult, undefined, plainTheme, open)),
+			[
+				"<toolPendingBg> ● Goal  Speed",
+				"<toolPendingBg> ○ Tone  waiting",
+				"<toolPendingBg>",
+			]
+		);
+	} finally {
+		settleAskRow("call-open-form");
+	}
 });
 
 test("ask_user rows follow pi's tool padding setting", () => {
@@ -951,51 +1179,74 @@ test("ask_user rows follow pi's tool padding setting", () => {
 	const call = { context: "Read this.", questions: [] };
 	assert.deepEqual(
 		rows(tool.renderCall(call, plainTheme, { ...pending, outputPad: 3 })),
-		["   Read this.", "", "   ask_user 0 question(s)"]
+		["   Read this.", "", "   ▸ Ask"]
 	);
 	assert.deepEqual(
 		rows(
-			tool.renderCall(call, plainTheme, { ...succeeded, outputPad: 3 })
+			tool.renderCall(call, plainTheme, {
+				...succeeded,
+				outputPad: 3,
+				state: { hasResult: true },
+			})
 		).slice(2),
-		["<toolSuccessBg>", "<toolSuccessBg>   ask_user 0 question(s)"]
+		["<toolSuccessBg>", "<toolSuccessBg>   ▸ Ask"]
 	);
 });
 
+/** A tool row as pi's TUI builds it for the ask_user definition of `registerMockTool`. */
+function toolRow(
+	definition: AskToolDefinition,
+	toolCallId: string,
+	args: AskToolCallArgs
+) {
+	// SAFETY: ToolExecutionComponent calls only requestRender() on its TUI.
+	const ui = { requestRender: noop } as TUI;
+
+	return new ToolExecutionComponent(
+		"ask_user",
+		toolCallId,
+		args,
+		{},
+		definition,
+		ui,
+		process.cwd()
+	);
+}
+
 test("a finished ask_user call draws the box of pi's default tool shell below its context", () => {
 	initTheme("dark");
-	const { tool } = registerMockTool();
-	const ui = { requestRender: noop };
+	const { definition } = registerMockTool();
 	const args = { context: "Read this first.", questions: twoQuestions };
-	const ours = new ToolExecutionComponent(
-		"ask_user",
-		"call-ours",
-		args,
-		{},
-		tool as never,
-		ui as never,
-		process.cwd()
-	);
-	// The default shell around the plain text rows that ask_user drew before it had context.
-	const reference = new ToolExecutionComponent(
-		"ask_user",
+	const ours = toolRow(definition, "call-ours", args);
+
+	// The default shell around the same header and result rows, without the context.
+	// pi 1.0 exports this Pick as ToolRenderers; pi 0.99 does not.
+	const referenceRenderers: Pick<
+		ToolDefinition<TSchema, AskResult>,
+		"renderShell" | "renderCall" | "renderResult"
+	> = {
+		renderShell: "default",
+		renderCall: (callArgs, theme) =>
+			// SAFETY: ToolExecutionComponent passes the args given to its constructor, which
+			// are ask_user call arguments.
+			new Text(askToolCallText(callArgs as AskToolCallArgs, theme), 0, 0),
+		renderResult: (result, _options, theme) =>
+			new Text(askToolResultRows(result, theme, 58, false).join("\n"), 0, 0),
+	};
+
+	// SAFETY: as in toolRow; the reference definition draws through the same theme.
+	const reference = toolRow(
+		referenceRenderers as AskToolDefinition,
 		"call-reference",
-		args,
-		{},
-		{
-			renderShell: "default",
-			renderCall: (callArgs: AskParams, theme: any) =>
-				new Text(askToolCallText(callArgs, theme), 0, 0),
-			renderResult: (result: any, _options: unknown, theme: any) =>
-				new Text(askToolResultText(result, theme), 0, 0),
-		} as never,
-		ui as never,
-		process.cwd()
+		args
 	);
+
 	for (const component of [ours, reference]) {
 		component.markExecutionStarted();
 		component.setArgsComplete();
-		component.updateResult({ ...cancelledResult, isError: false } as never);
+		component.updateResult({ ...cancelledResult, isError: false });
 	}
+
 	const ourRows = ours.render(60);
 	const referenceRows = reference.render(60);
 	assert.equal(referenceRows.length, 5);
@@ -1006,25 +1257,252 @@ test("a finished ask_user call draws the box of pi's default tool shell below it
 	);
 });
 
+/**
+ * Emits pi's message and session events to the handlers that `registerAskRowLiveness` adds, with
+ * a handler context in the given run mode (pi passes `ctx.mode` to event handlers from 0.99 on).
+ */
+function streamingEvents(mode = "tui") {
+	const handlers = new Map<
+		string,
+		(event: any, ctx: { mode: string }) => void
+	>();
+
+	// SAFETY: registerAskRowLiveness subscribes only to message_update, message_end and
+	// session_shutdown, whose handlers this fake stores by name and calls with the events built
+	// below and a context that holds only mode, the one member those handlers read.
+	const pi: Pick<ExtensionAPI, "on"> = {
+		on(event: string, handler: (event: any, ctx: { mode: string }) => void) {
+			handlers.set(event, handler);
+		},
+	} as Pick<ExtensionAPI, "on">;
+
+	registerAskRowLiveness(pi);
+
+	const message = (id: string, stopReason = "toolUse") => ({
+		role: "assistant",
+		stopReason,
+		content: [{ type: "toolCall", id, name: "ask_user", arguments: {} }],
+	});
+
+	return {
+		delta(id: string) {
+			handlers.get("message_update")?.(
+				{
+					type: "message_update",
+					message: message(id),
+					assistantMessageEvent: {
+						type: "toolcall_delta",
+						contentIndex: 0,
+						delta: "{",
+						partial: message(id),
+					},
+				},
+				{ mode }
+			);
+		},
+		end(id: string, stopReason: string) {
+			handlers.get("message_end")?.(
+				{
+					type: "message_end",
+					message: message(id, stopReason),
+				},
+				{ mode }
+			);
+		},
+		shutdown() {
+			handlers.get("session_shutdown")?.(
+				{ type: "session_shutdown", reason: "quit" },
+				{ mode }
+			);
+		},
+	};
+}
+
+// pi exports no handle on its active theme; ToolExecutionComponent draws with this module's.
+const piThemeModule = await import(
+	new URL(
+		"modes/interactive/theme/theme.js",
+		import.meta.resolve("@earendil-works/pi-coding-agent")
+	).href
+);
+
+const ROW_BGS = ["toolPendingBg", "toolSuccessBg", "toolErrorBg"] as const;
+
+/** The background token of each rendered row that has one. */
+function backgrounds(lines: readonly string[]): string[] {
+	return lines.flatMap((line) =>
+		[...ROW_BGS].filter((token) =>
+			line.includes(piThemeModule.theme.getBgAnsi(token))
+		)
+	);
+}
+
+// DESIGN.md Transcript rows, Box: pending while the call streams or runs in this pi process, the
+// result's background once it has one; one tinted blank row above the header and one below the
+// last row, also before the first result arrives.
+test("a live call has the pending box from streaming to its final result", () => {
+	initTheme("dark");
+	const { definition } = registerMockTool();
+	const events = streamingEvents();
+	const row = toolRow(definition, "call-live", { questions: twoQuestions });
+
+	events.delta("call-live");
+	row.updateArgs({ questions: twoQuestions });
+	const streamed = row.render(60);
+	assert.deepEqual(backgrounds(streamed), Array(3).fill("toolPendingBg"));
+	assert.deepEqual(
+		streamed.map((line) => line.replace(ANSI_RE, "").trim()),
+		["", "", "▸ Ask 2 questions", ""]
+	);
+
+	row.setArgsComplete();
+	row.markExecutionStarted();
+	holdAskRow("call-live");
+	row.updateResult({ ...partialResult, isError: false }, true);
+	const open = row.render(60);
+	assert.deepEqual(backgrounds(open), Array(5).fill("toolPendingBg"));
+	assert.deepEqual(
+		open.map((line) => line.replace(ANSI_RE, "").trim()),
+		["", "", "▸ Ask 2 questions", "● Goal  Speed", "○ Tone  waiting", ""]
+	);
+
+	row.updateResult({ ...partialResult, isError: false });
+	const done = row.render(60);
+	assert.deepEqual(backgrounds(done), Array(5).fill("toolSuccessBg"));
+	assert.equal(
+		done.map((line) => line.replace(ANSI_RE, "").trim())[4],
+		"○ Tone  no answer"
+	);
+	assert.equal(isAskRowLive("call-live"), false);
+});
+
+// DESIGN.md Transcript rows, Box: a call with no result and no open form has no background. pi
+// rebuilds rows from a session file without marking their arguments complete.
+test("a call rebuilt from the session or aborted while streaming has no pending background", () => {
+	initTheme("dark");
+	const { definition } = registerMockTool();
+	const events = streamingEvents();
+
+	const restored = toolRow(definition, "call-restored", {
+		questions: twoQuestions,
+	});
+
+	assert.deepEqual(backgrounds(restored.render(60)), []);
+	assert.deepEqual(
+		restored.render(60).map((line) => line.replace(ANSI_RE, "").trimEnd()),
+		["", " ▸ Ask 2 questions"]
+	);
+
+	const aborted = toolRow(definition, "call-aborted", { questions: [] });
+	events.delta("call-aborted");
+	assert.deepEqual(
+		backgrounds(aborted.render(60)),
+		Array(3).fill("toolPendingBg")
+	);
+	events.end("call-aborted", "aborted");
+	assert.deepEqual(backgrounds(aborted.render(60)), []);
+});
+
+// F7: RPC and print modes draw no rows and never settle a streamed call there, so streaming
+// outside the TUI must not mark the row live (an HTML export would show it as pending).
+test("an ask_user call streaming outside the TUI does not make its row live", () => {
+	initTheme("dark");
+	const { definition } = registerMockTool();
+	const row = toolRow(definition, "call-rpc", { questions: twoQuestions });
+
+	streamingEvents("rpc").delta("call-rpc");
+	assert.equal(isAskRowLive("call-rpc"), false);
+	assert.deepEqual(backgrounds(row.render(60)), []);
+});
+
+// F7: a call dropped at message_end (aborted or error) gets a redraw, so a row drawn while it
+// streamed loses the pending tint without waiting for another render.
+test("a streaming call dropped at message_end redraws its row", () => {
+	const events = streamingEvents();
+	let redraws = 0;
+	events.delta("call-dropped");
+	noteAskRowRedraw("call-dropped", () => {
+		redraws++;
+	});
+	events.end("call-dropped", "error");
+	assert.equal(isAskRowLive("call-dropped"), false);
+	assert.equal(redraws, 1);
+});
+
+// F7: a released row (a closed recovered form) keeps no redraw, so the registry does not grow
+// and a closed component is not redrawn again.
+test("releasing a row redraws it once and forgets its redraw", () => {
+	let redraws = 0;
+	noteAskRowRedraw("call-released", () => {
+		redraws++;
+	});
+	holdAskRow("call-released");
+	releaseAskRow("call-released");
+	assert.equal(redraws, 2);
+	holdAskRow("call-released");
+	releaseAskRow("call-released");
+	assert.equal(redraws, 2);
+});
+
+// F7: when a session ends its rows are gone and its asks are closed, so nothing it tracked stays
+// live or redrawable, and the registry does not grow from one session to the next.
+test("ending the session forgets every streaming, running and redrawable row", () => {
+	const events = streamingEvents();
+	let redraws = 0;
+	events.delta("call-ended-session");
+	noteAskRowRedraw("call-ended-session", () => {
+		redraws++;
+	});
+	holdAskRow("call-running-ended-session");
+	events.shutdown();
+	assert.equal(isAskRowLive("call-ended-session"), false);
+	assert.equal(isAskRowLive("call-running-ended-session"), false);
+	holdAskRow("call-ended-session");
+	assert.equal(redraws, 0);
+	settleAskRow("call-ended-session");
+});
+
+// DESIGN.md Transcript rows, Box: a recovered form's row is pending while the form is open and
+// loses the background when it closes without a result; the row is redrawn then.
+test("a recovered ask's row is pending while its form is open and plain after", () => {
+	initTheme("dark");
+	const { definition } = registerMockTool();
+
+	const row = toolRow(definition, "call-recovered", {
+		questions: twoQuestions,
+	});
+
+	row.render(60);
+	holdAskRow("call-recovered");
+	assert.deepEqual(backgrounds(row.render(60)), Array(3).fill("toolPendingBg"));
+	releaseAskRow("call-recovered");
+	assert.deepEqual(backgrounds(row.render(60)), []);
+});
+
 test("pi's HTML export draws a finished call without a pending background", async () => {
 	initTheme("dark");
 	const { tool } = registerMockTool();
+
 	// pi exports no API for its HTML exporter; this loads the module that /export uses.
 	const exporter = new URL(
 		"core/export-html/tool-renderer.js",
 		import.meta.resolve("@earendil-works/pi-coding-agent")
 	);
+
 	const { createToolHtmlRenderer } = await import(exporter.href);
+
 	const rgb = {
 		toolPendingBg: "1,1,1",
 		toolSuccessBg: "2,2,2",
 		toolErrorBg: "3,3,3",
 	} as const;
+
 	const exportTheme = {
 		...plainTheme,
 		bg: (token: keyof typeof rgb, text: string) =>
 			`\x1b[48;2;${rgb[token].replaceAll(",", ";")}m${text}\x1b[49m`,
 	};
+
 	const html = createToolHtmlRenderer({
 		// pi 0.99 names this lookup getToolDefinition; pi 1.0 renamed it getToolRenderers.
 		getToolDefinition: () => tool,
@@ -1032,25 +1510,29 @@ test("pi's HTML export draws a finished call without a pending background", asyn
 		theme: exportTheme,
 		cwd: process.cwd(),
 	});
-	const call = html.renderCall("call-1", "ask_user", {
+
+	const call = html.renderCall("call-export", "ask_user", {
 		context: "Read this first.",
 		questions: twoQuestions,
 	});
+
 	assert.ok(call.includes("Read this first."));
-	assert.ok(call.includes("ask_user 2 question(s)"));
+	assert.ok(call.includes("▸ Ask 2 questions"));
 	assert.equal(call.includes("background-color"), false);
 	const content = cancelledResult.content;
+
 	for (const [isError, token] of [
 		[false, "toolSuccessBg"],
 		[true, "toolErrorBg"],
 	] as const) {
 		const result = html.renderResult(
-			"call-1",
+			"call-export",
 			"ask_user",
 			content,
 			cancelledResult.details,
 			isError
 		);
+
 		assert.ok(
 			result.expanded.includes(`background-color:rgb(${rgb[token]})`),
 			token
@@ -1059,22 +1541,66 @@ test("pi's HTML export draws a finished call without a pending background", asyn
 	}
 });
 
+// DESIGN.md Transcript rows, Form open: the TUI reports the empty answers once when the form
+// opens, so the box lists every question as `waiting`. RPC clients get no such update
+// (tests/rpc-ask.test.ts asserts their update lists).
+test("a TUI ask reports its empty answers once when the form opens", async () => {
+	const { tool } = registerMockTool();
+	let component: FormInput | undefined;
+	const updates: ResultFixture[] = [];
+
+	const resultPromise = tool.execute(
+		"call-first-report",
+		sampleParams(),
+		undefined,
+		(update: ResultFixture) => updates.push(update),
+		{
+			cwd: process.cwd(),
+			mode: "tui",
+			ui: {
+				setWorkingVisible() {
+					// Visibility does not affect this update test.
+				},
+				custom(factory: CustomFactory) {
+					return new Promise((resolve) => {
+						component = formInput(
+							factory(inputOnlyTui(), plainUiTheme(), noKeybindings(), resolve)
+						);
+					});
+				},
+			},
+		}
+	);
+
+	await new Promise((resolve) => setImmediate(resolve));
+	assert(component);
+	assert.equal(updates.length, 1);
+	assert.deepEqual(updates[0]?.details.answers, {});
+	assert.deepEqual(
+		updates[0]?.details.questions?.map((question) => question.id),
+		["goal"]
+	);
+	component.handleInput("\x1b");
+	await resultPromise;
+	assert.equal(updates.length, 1);
+});
+
 test("ask_user asks the skill provider to deliver after a submitted tool result", async () => {
 	const { createEventBus } = await import("@earendil-works/pi-coding-agent");
+
 	const { createRemoteAskRuntime, PI_ASK_STARTED_EVENT, PI_ASK_SUBMIT_EVENT } =
 		await import("../src/remote-ask.ts");
+
 	const { getAskConfigStore } = await import("../src/config/store.ts");
 	const { DEFAULT_ASK_CONFIG } = await import("../src/config/defaults.ts");
 	const { fileURLToPath } = await import("node:url");
 	const bus = createEventBus();
 	const remote = createRemoteAskRuntime(bus);
 	const requests: string[][] = [];
-	bus.on("pi-better-skills:request", (request: unknown) => {
-		const r = request as {
-			operation: string;
-			names?: string[];
-			reply: (value: unknown) => void;
-		};
+	bus.on("pi-better-skills:request", (request) => {
+		assert(Value.Check(SkillRequestSchema, request));
+		const r = request;
+
 		if (r.operation === "probe") {
 			r.reply({
 				version: 1,
@@ -1083,6 +1609,7 @@ test("ask_user asks the skill provider to deliver after a submitted tool result"
 				versions: [1],
 			});
 		}
+
 		if (r.operation === "deliver") {
 			requests.push(r.names ?? []);
 			r.reply({
@@ -1092,8 +1619,9 @@ test("ask_user asks the skill provider to deliver after a submitted tool result"
 			});
 		}
 	});
-	bus.on(PI_ASK_STARTED_EVENT, (event: unknown) => {
-		const started = event as { flowId: string };
+	bus.on(PI_ASK_STARTED_EVENT, (event) => {
+		assert(Value.Check(StartedFlowSchema, event));
+		const started = event;
 		bus.emit(PI_ASK_SUBMIT_EVENT, {
 			version: 1,
 			requestId: "tool-answer",
@@ -1110,27 +1638,37 @@ test("ask_user asks the skill provider to deliver after a submitted tool result"
 		notifications: { ...DEFAULT_ASK_CONFIG.notifications, enabled: false },
 	});
 	const tools: any[] = [];
-	registerAskTool(
-		{
-			events: bus,
-			getCommands: () => [
-				{
-					name: "skill:tdd",
-					source: "skill",
-					sourceInfo: {
-						path: fileURLToPath(
-							new URL("./fixtures/skill/SKILL.md", import.meta.url)
-						),
-					},
+
+	const pi: Pick<
+		ExtensionAPI,
+		"appendEntry" | "events" | "getCommands" | "registerTool"
+	> = {
+		events: bus,
+		getCommands: () => [
+			{
+				name: "skill:tdd",
+				source: "skill",
+				sourceInfo: {
+					path: fileURLToPath(
+						new URL("./fixtures/skill/SKILL.md", import.meta.url)
+					),
+					source: "test",
+					scope: "user",
+					origin: "top-level",
 				},
-			],
-			appendEntry: noop,
-			registerTool(tool: unknown) {
-				tools.push(tool);
 			},
-		} as never,
-		remote
-	);
+		],
+		appendEntry: noop,
+		registerTool(definition) {
+			tools.push(definition);
+		},
+	};
+
+	// SAFETY: registration calls only registerTool, and the submitted flow only appendEntry,
+	// getCommands and events; the absent pi.exec runs only for command notification channels,
+	// which this test's config has none of.
+	registerAskTool(pi as ExtensionAPI, remote);
+
 	try {
 		const result = await tools[0].execute(
 			"tool-answer",
@@ -1142,21 +1680,14 @@ test("ask_user asks the skill provider to deliver after a submitted tool result"
 				mode: "tui",
 				ui: {
 					setWorkingVisible: noop,
-					custom: (callback: (...args: any[]) => unknown) =>
+					custom: (factory: CustomFactory) =>
 						new Promise((resolve) => {
-							callback(
-								{ requestRender: noop },
-								{
-									bg: (_: string, text: string) => text,
-									fg: (_: string, text: string) => text,
-								},
-								{},
-								resolve
-							);
+							factory(inputOnlyTui(), plainUiTheme(), noKeybindings(), resolve);
 						}),
 				},
 			}
 		);
+
 		assert.deepEqual(requests, [["tdd"]]);
 		assert.equal(
 			result.content[0].text,
