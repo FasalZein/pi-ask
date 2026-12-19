@@ -1,20 +1,52 @@
 # Changelog
 
-# Unreleased
+# 1.3.0 (2026-12-19)
 
-### Features
+This release is the work of @edxeth (#20). Thank you, edxeth! Across 34 commits you made the ask form fit every terminal, from a phone to a full-screen pane, taught pi to tell Herdr when it is waiting for you, and gave the transcript rows the same look as pi's own tools. You also moved the project to a stricter lint toolchain, added 25 new test files, and built a live terminal test kit that checks the form at real sizes. The care shows in every corner, down to wide characters at tiny widths and terminals that send the same bytes for two keys.
+
+### Upgrade note
+
+* The configuration file moves to `<agent-dir>/pi-ask.json` (`~/.pi/agent/pi-ask.json` by default). A file at the earlier `extensions/pi-ask.json` still loads until the new file exists, and pi-ask never moves or changes it. Saving a setting writes the new file, so pi-ask 1.2 and older, which read only the old file, will not see settings saved by 1.3 (ADR 0013).
+
+### The ask form fits any terminal
+
+* The form never cuts off a question. It takes at most half of the rows below the chat (at least 10) and scrolls whatever does not fit; the plain arrow keys reach every line. Before, a long form filled fullscreen pi and cut off long prompts and typed answers on small screens.
+* Text wraps at narrow and tiny widths, and pinned rows, autocomplete rows and the cursor line stay in view.
+* Minimize: `Alt+?` or `Alt+/` (`global.minimize`), or a click on `[-]`, shrinks the form to a one-row bar that starts with `[+]`, so you can read the whole chat. Enter, the same key or a click on the bar brings the form back with the same tab, focus, scroll position and typed text.
+* Full height: `Alt+M` (`global.maximize`) or a click on `[^]` lets the form use every free row but one; `Alt+M` or `[v]` returns it to half height. Every new ask opens at half height.
+* Previews show at full height, and wide drawings pan with `<` and `>`. The settings view scrolls and shows every description in full.
+* Preview questions keep the option list in view. Beside the options, only the preview scrolls, and moving to another option shows its preview from the top. Under a stacked preview, the focused option's label stays on the top row while its preview scrolls; a label that would take more than a third of the scroll region does not stick, so nothing is cut.
+* In pi fullscreen mode, a tap or click on an option focuses it without choosing it (Enter or Space still chooses), a tap on a tab opens it, and a tap on the tab row's `←` or `→` opens the previous or next tab. A tap on a review action focuses it without running it. With an answer or note editor open, a tap on another option or tab leaves the editor and keeps the typed text.
+* pi-ask no longer sets the `question N of M` footer status while an ask is open. On a phone it took a row of its own, and the form's tab row and its minimized bar already show which question waits.
+
+### Herdr and terminal status
+
+* While an ask form waits, pi reports itself blocked on a question (OSC 7501 program status), so Herdr and similar terminals show that pi needs you. The message is the question, or `N questions` for a longer ask.
+* Only an open ask form reports blocked. Other extension dialogs, including the provider login prompt, no longer do, so "needs you" means a question really waits.
+* Minimize works in Herdr. Herdr drops the Shift and sends `Alt+?` as `Alt+/`, so `Alt+/` is a second default key.
+
+### Transcript rows
 
 * The `ask_user` row in the transcript reads `▸ Ask <title> · N questions`, then one row per question with `●`/`○`, the label and the answer in one shared column. Long labels stack the answer under the label, and long text wraps instead of being cut. Unanswered questions read `waiting` while the form is open and `no answer` after. Cancel, abort, non-interactive and invalid asks show one status row; elaborate results show `More detail requested` with one row per item.
 * The row sits in a tinted box like pi's other tool rows in every state: pending while the call streams or its form is open, then the result's background. Finished calls in pi's HTML export and unresolved calls after a restart show no pending background.
 * In the TUI the row lists every question as `waiting` as soon as the form opens. A recovered ask's row shows only its header while its form is open; its answers return as a user message.
 * The `ask saved` marker is hidden; the entry, its `/tree` label, `/ask:replay` and restart recovery are unchanged. A closed recovered ask, answered or dismissed, shows `Closed`.
-* Preview questions keep the option list in view. Beside the options, only the preview scrolls, and moving to another option shows its preview from the top. Under a stacked preview, the focused option's label stays on the top row while its preview scrolls; a label that would take more than a third of the scroll region does not stick, so nothing is cut.
-* In pi fullscreen mode, a tap or click on an option focuses it without choosing it (Enter or Space still chooses), a tap on a tab opens it, and a tap on the tab row's `←` or `→` opens the previous or next tab. A tap on a review action focuses it without running it. With an answer or note editor open, a tap on another option or tab leaves the editor and keeps the typed text.
-* pi-ask no longer sets the `question N of M` footer status while an ask is open. On a phone it took a row of its own, and the form's tab row and its minimized bar already show which question waits.
+
+### Key bindings
+
+* An upgrade keeps every key binding you set. A new action gets only the default keys that no binding active at the same time uses; a key left out is named in a notice, and the action may stay unbound until you give it a free key.
+* The conflict check treats equivalent keys as one key: a shifted symbol and Shift plus its base key (`alt+?` and `alt+shift+/`), and keys that terminals send as the same bytes (`ctrl+[` and `esc`, `ctrl+i` and `tab`).
 
 ### Bug Fixes
 
 * After a question-type change, Esc or Ctrl+C on a form with answers shows the unsaved-answers warning before it discards the ask. Before, the type-change notice counted as that warning, so the first press threw the answers away.
+* Confirmation notices show as soon as they appear, and every line stays within reach of the plain arrow keys.
+
+### Development
+
+* oxlint, oxfmt and fallow replace Biome and Ultracite in `pnpm check`, CI and the pre-commit hook. Outside input is decoded with TypeBox, and casts and dead code are gone.
+* The pinned development version of pi is 1.10.0. pi 0.99.0 is still supported, and `pnpm run check:pi-floor` tests it.
+* The live terminal test kit lives in `scripts/live`.
 
 # 1.2.0 (2026-10-31)
 
