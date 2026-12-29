@@ -1,10 +1,25 @@
 # Changelog
 
-# Unreleased
+# 1.4.0 (2026-12-30)
+
+Both changes in this release are the work of @edxeth (#22, #23). Thank you, edxeth! You gave long questions the room they need, made other extensions' shortcuts work while a question waits, and fixed the message jump keys so they land on the explanation. Each change came with tests and before-and-after evidence from real pi, which made it easy to check.
+
+### Upgrade note
+
+* Ask forms now open at full height instead of half height. A long form leaves one row for the chat; a short form still takes only the rows it needs. Press `Alt+M` or click `[v]` for half height. No setting or saved data changes.
+
+### Features
+
+* pi-ask remembers the form height. The height you choose with `Alt+M`, `[v]` or `[^]` applies to every later form until you quit pi, also after a cancelled ask and after `/reload`. It is not saved to the config file (#23).
+* Shortcuts of other extensions work while a form is open: in the form, in its answer and note editors, and on the minimized bar. For example, a shortcut can open another tool's dialog; when you close it, the form comes back with your typed text. This covers shortcuts with Ctrl, Alt or Super, and function keys. The form's own keys come first, and typed text and pastes are never passed on. It needs pi 1.4.0 or later (#23).
 
 ### Bug Fixes
 
-* In pi fullscreen mode, the keys that jump to the previous or next message (`ctrl+shift+up` and `ctrl+shift+down` by default) stop at the explanation above an `ask_user` form. Before, they skipped it and went to the message before it.
+* In pi fullscreen mode, the keys that jump to the previous or next message (`ctrl+shift+up` and `ctrl+shift+down` by default) stop at the explanation above an `ask_user` form. Before, they skipped it and went to the message before it (#22).
+
+### Documentation
+
+* The configuration guide lists `global.maximize` among the actions that an older config file gets on upgrade (#23).
 
 # 1.3.0 (2026-12-19)
 
